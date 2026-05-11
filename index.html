@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="UTF-8">
+<title>LED Flow</title>
+<style>
+  * { margin: 0; padding: 0; }
+  body { background: #000; overflow: hidden; }
+  canvas { display: block; }
+  #ui {
+    position: fixed; bottom: 12px; left: 50%;
+    transform: translateX(-50%);
+    color: #111; font: 11px monospace;
+    pointer-events: none; user-select: none; white-space: nowrap;
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="ui">← → velocità &nbsp;|&nbsp; SPACE pausa &nbsp;|&nbsp; R restart &nbsp;|&nbsp; 1–4 colore</div>
+<script>
+const cv  = document.getElementById('c');
+const ctx = cv.getContext('2d');
+cv.width  = innerWidth;
+cv.height = innerHeight;
+const W = cv.width, H = cv.height;
+
+const COLS = 10;
+const ROWS = 36;
+const CELL = Math.floor(Math.min(W * 0.82 / COLS, H * 0.94 / ROWS));
+const PW = COLS * CELL, PH = ROWS * CELL;
+const OX = Math.floor((W - PW) / 2);
+const OY = Math.floor((H - PH) / 2);
+const DOT_R  = CELL * 0.38;
+const GLOW_R = CELL * 0.92;
+
+// ── Palette ───────────────────────────────────────────────────────────────────
+const PALETTES = [
+  { core: '#fffce6', c0: [255,215,50],  c1: [255,100,0]  },
+  { core: '#e6f4ff', c0: [50,170,255],  c1: [0,50,200]   },
+  { core: '#e6ffe6', c0: [50,255,90],   c1: [0,150,30]   },
+  { core: '#ffe6e6', c0: [255,70,70],   c1: [140,0,0]    },
+];
+let pal = PALETTES[0], sprite = null;
+
+function makeSprite() {
+  const sz = Math.ceil(GLOW_R * 2) + 4;
+  const sc = document.createElement('canvas');
+  sc.width = sc.height = sz;
+  const sctx = sc.getContext('2d');
+  const cx = sz / 2;
+  const [r0,g0,b0] = pal.c0, [r1,g1,b1] = pal.c1;
+  const g = sctx.createRadialGradient(cx, cx, 0, cx, cx, GLOW_R);
+  g.addColorStop(0,    `rgba(${r0},${g0},${b0},0.92)`);
+  g.addColorStop(0.45, `rgba(${r1},${g1},${b1},0.30)`);
+  g.addColorStop(1,    `rgba(${r1},${g1},${b1},0)`);
+  sctx.fillStyle = g;
+  sctx.beginPath(); sctx.arc(cx, cx, GLOW_R, 0, Math.PI * 2); sctx.fill();
+  sctx.fillStyle = pal.core;
+  sctx.beginPath(); sctx.arc(cx, cx, DOT_R, 0, Math.PI * 2); sctx.fill();
+  sprite = { img: sc, half: sz / 2 };
+}
+makeSprite();
+
+// ── Font 5×5 (ogni riga = 5 bit, bit4=colonna sinistra) ──────────────────────
+const G = {
+  ' ':[0,0,0,0,0],
+  'a':[0b01110,0b00001,0b01111,0b10001,0b01111],
+  'b':[0b10000,0b11110,0b10001,0b10001,0b11110],
+  'c':[0b01110,0b10000,0b10000,0b10000,0b01110],
+  'd':[0b00001,0b01111,0b10001,0b10001,0b01111],
+  'e':[0b01110,0b10001,0b11111,0b10000,0b01110],
+  'f':[0b00111,0b00100,0b01110,0b00100,0b00100],
+  'g':[0b01111,0b10001,0b10001,0b01111,0b00010],
+  'h':[0b10000,0b10110,0b11001,0b10001,0b10001],
+  'i':[0b00100,0b00000,0b00100,0b00100,0b00110],
+  'j':[0b00010,0b00000,0b00010,0b00010,0b01100],
+  'k':[0b10000,0b10010,0b11100,0b10010,0b10001],
+  'l':[0b01100,0b00100,0b00100,0b00100,0b01110],
+  'm':[0b00000,0b11010,0b10101,0b10001,0b10001],
+  'n':[0b00000,0b11110,0b10001,0b10001,0b10001],
+  'o':[0b00000,0b01110,0b10001,0b10001,0b01110],
+  'p':[0b00000,0b11110,0b10001,0b11110,0b10000],
+  'r':[0b00000,0b10110,0b11001,0b10000,0b10000],
+  's':[0b00000,0b01111,0b10000,0b01110,0b11110],
+  't':[0b00100,0b01110,0b00100,0b00100,0b00011],
+  'u':[0b00000,0b10001,0b10001,0b10001,0b01111],
+  'v':[0b00000,0b10001,0b10001,0b01010,0b00100],
+  'w':[0b00000,0b10001,0b10101,0b11011,0b10001],
+  'x':[0b00000,0b10001,0b01010,0b01010,0b10001],
+  'y':[0b00000,0b10001,0b01001,0b00111,0b00010],
+  'z':[0b00000,0b11111,0b00110,0b01100,0b11111],
+  '.':[0,0,0,0b00100,0],
+  '!':[0b00100,0b00100,0b00100,0,0b00100],
+  '?':[0b01110,0b10001,0b00110,0,0b00100],
+  '#':[0b01010,0b11111,0b01010,0b11111,0b01010],
+  '*':[0b10101,0b01110,0b11111,0b01110,0b10101],
+  '+':[0b00100,0b00100,0b11111,0b00100,0b00100],
+  '-':[0,0,0b11111,0,0],
+  '/':[0b00001,0b00010,0b00100,0b01000,0b10000],
+  '|':[0b00100,0b00100,0b00100,0b00100,0b00100],
+  '@':[0b01110,0b10101,0b10111,0b10000,0b01110],
+  ':':[0,0b00100,0,0b00100,0],
+  '^':[0b00100,0b01010,0b10001,0,0],
+  '~':[0,0b01001,0b10110,0,0],
+  '<':[0b00010,0b00100,0b01000,0b00100,0b00010],
+  '>':[0b01000,0b00100,0b00010,0b00100,0b01000],
+};
+
+const CHAR_H = 5, CHAR_W = 5;
+
+// Restituisce il bit in (charRow, bitCol) del carattere ch
+function glyph(ch, row, bitPos) {
+  const g = G[ch] || G[' '];
+  return (g[row] >> (4 - bitPos)) & 1;
+}
+
+// Bit dello stream alla posizione display (row, col)
+// stream: { text, xOffset, charGap, speed, start }
+function streamBit(row, col, s) {
+  const rpc = CHAR_H + s.charGap;
+  if (rpc <= 0) return 0;
+  const effRow = Math.floor((row - s.start) * s.speed);
+  if (effRow < 0) return 0;
+  const total = s.text.length * rpc;
+  const tr    = effRow % total;
+  const ci    = Math.floor(tr / rpc);
+  const cr    = tr % rpc;
+  if (cr >= CHAR_H || ci >= s.text.length) return 0;
+  const bp = col - s.xOffset;
+  if (bp < 0 || bp >= CHAR_W) return 0;
+  return glyph(s.text[ci].toLowerCase(), cr, bp);
+}
+
+// ── State machine ─────────────────────────────────────────────────────────────
+const MSG   = 'focus on a single dot, jump into another and reach the bottom';
+const SYMS  = '!?#*+.|@~^<>:-/';
+const MSG_ROWS = MSG.length * (CHAR_H + 2);   // 21 chars × 7 rows = 147
+
+let phase       = 'text';
+let globalRow   = 0;
+let chaosStart  = 0;
+let flowStart   = 0;
+
+// Streams per la fase chaos
+function chaosStreams(t) {
+  const s = [{ text: MSG,         xOffset: 2, charGap: 2, speed: 1.00, start: 0         }];
+  if (t > 0.12) s.push({ text: MSG,           xOffset: 5, charGap: 2, speed: 0.73, start: chaosStart });
+  if (t > 0.25) s.push({ text: SYMS,          xOffset: 2, charGap: 1, speed: 1.40, start: chaosStart });
+  if (t > 0.42) s.push({ text: MSG + SYMS,    xOffset: 0, charGap: 1, speed: 0.87, start: chaosStart });
+  if (t > 0.58) s.push({ text: SYMS + MSG,    xOffset: 7, charGap: 0, speed: 1.65, start: chaosStart });
+  if (t > 0.74) s.push({ text: MSG,           xOffset: 3, charGap: 0, speed: 0.50, start: chaosStart });
+  if (t > 0.88) s.push({ text: SYMS,          xOffset: 1, charGap: 0, speed: 2.10, start: chaosStart });
+  return s;
+}
+
+// ── Flussi di luce ────────────────────────────────────────────────────────────
+function ri(a, b) { return a + Math.floor(Math.random() * (b - a + 1)); }
+function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+
+class Flow {
+  constructor(col, width) {
+    this.x     = clamp(col, 0, COLS - 1);
+    this.vx    = 0;
+    this.tvx   = 0;
+    this.width = width || ri(2, 4);
+    this.life  = ri(80, 280);
+    this.age   = 0;
+    this.alive = true;
+  }
+  step(branchProb) {
+    this.age++;
+    if (this.age >= this.life) { this.alive = false; return null; }
+    if (Math.random() < 0.06) this.tvx = (Math.random() - 0.5) * 0.5;
+    this.vx += (this.tvx - this.vx) * 0.10;
+    this.x  += this.vx;
+    const maxX = COLS - this.width;
+    if (this.x < 0)    { this.x = 0;    this.vx *= -0.4; this.tvx =  0.2; }
+    if (this.x > maxX) { this.x = maxX; this.vx *= -0.4; this.tvx = -0.2; }
+    if (Math.random() < 0.010 && this.width < 5) this.width += 0.5;
+    if (Math.random() < 0.007 && this.width > 1) this.width -= 0.5;
+    // diramazione
+    if (this.age > 25 && this.width >= 2 && Math.random() < branchProb) {
+      const side = Math.random() < 0.5 ? this.x - 1 : this.x + this.width;
+      return new Flow(clamp(Math.round(side), 0, COLS - 2), ri(1, 2));
+    }
+    return null;
+  }
+  cells() {
+    const lo = Math.floor(this.x), hi = Math.floor(this.x + this.width);
+    const out = [];
+    for (let c = lo; c <= hi && c < COLS; c++) if (c >= 0) out.push(c);
+    return out;
+  }
+}
+
+const flows = [];
+let tickMs = 60, paused = false, lastTick = 0;
+
+function targetFlowCount(age) {
+  if (age <  40) return 1;
+  if (age < 120) return 2;
+  if (age < 240) return 3;
+  if (age < 400) return 4;
+  return 5;
+}
+
+// ── Generazione riga per riga (no coda, timing esatto) ───────────────────────
+function generateRow() {
+  const row = new Uint8Array(COLS);
+
+  // ── fase TESTO ──
+  if (phase === 'text') {
+    const s = { text: MSG, xOffset: 2, charGap: 2, speed: 1.0, start: 0 };
+    for (let c = 0; c < COLS; c++) row[c] = streamBit(globalRow, c, s);
+    // passa al chaos dopo 1.6 passate del testo
+    if (globalRow >= 80) { phase = 'chaos'; chaosStart = globalRow; }
+
+  // ── fase CHAOS (continua a densificarsi) ──
+  } else {
+    const t  = Math.min(1, (globalRow - chaosStart) / 320);
+    const ss = chaosStreams(t);
+    for (let c = 0; c < COLS; c++) {
+      let b = 0;
+      for (const s of ss) b |= streamBit(globalRow, c, s);
+      row[c] = b;
+    }
+  }
+
+  globalRow++;
+  return row;
+}
+
+// ── Griglia ───────────────────────────────────────────────────────────────────
+const grid = Array.from({ length: ROWS }, () => new Uint8Array(COLS));
+
+function initGrid() {
+  flows.length = 0;
+  globalRow    = 0;
+  phase        = 'text';
+  tickMs       = 60;
+  for (let r = 0; r < ROWS; r++) grid[r].fill(0);
+}
+initGrid();
+
+// ── Tick ──────────────────────────────────────────────────────────────────────
+function tick() {
+  const newRow = generateRow();
+  for (let r = 0; r < ROWS - 1; r++) grid[r].set(grid[r + 1]);
+  grid[ROWS - 1].set(newRow);
+}
+
+// ── Render ────────────────────────────────────────────────────────────────────
+function render() {
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, W, H);
+  const { img, half } = sprite;
+  for (let r = 0; r < ROWS; r++) {
+    const py = OY + r * CELL + CELL * 0.5 - half;
+    for (let c = 0; c < COLS; c++) {
+      if (grid[r][c])
+        ctx.drawImage(img, OX + c * CELL + CELL * 0.5 - half, py);
+    }
+  }
+}
+
+// ── Loop ──────────────────────────────────────────────────────────────────────
+function loop(ts) {
+  if (!paused && ts - lastTick >= tickMs) { tick(); lastTick = ts; }
+  render();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+document.addEventListener('keydown', e => {
+  switch (e.key) {
+    case 'ArrowRight': tickMs = Math.max(tickMs - 6, 16);  break;
+    case 'ArrowLeft':  tickMs = Math.min(tickMs + 6, 400); break;
+    case ' ':          paused = !paused; e.preventDefault(); break;
+    case 'r': case 'R': initGrid(); break;
+    case '1': case '2': case '3': case '4':
+      pal = PALETTES[+e.key - 1]; makeSprite(); break;
+  }
+});
+window.addEventListener('resize', () => { cv.width = innerWidth; cv.height = innerHeight; makeSprite(); });
+</script>
+</body>
+</html>
